@@ -88,7 +88,7 @@ leaving it in English.
 ### Debian package
 
 ```bash
-sudo dpkg -i rustranslator_0.1.3_amd64.deb
+sudo dpkg -i rustranslator_0.1.4_amd64.deb
 ```
 
 The package installs the binary at `/usr/bin/rustranslator`, the service at
@@ -253,6 +253,7 @@ One JSON file, with a block per role:
 | `model` | the model's name **as the server knows it** — the Ollama tag `hy-mt2-7b` is Tencent's Hunyuan-MT |
 | `top_k`, `repeat_penalty` | knobs **only Ollama's API** accepts, which is why they live in the translator block |
 | `response_format` | `json_object`, so the reviewer answers with structured JSON |
+| `reviewer` | **optional.** Omit the block (or set it to `null`) to translate with no review: the translator's text is final, nothing is checked, and the report flags only refused blocks. `translate --no-review` does the same for one run, without touching the file. The `review` MCP tool then answers that no reviewer is configured |
 | `doc_destination` | `next_to_original` or a path; a call may override it |
 
 An empty `api_key` means *"do not send the Authorization header"* — the right thing for a local

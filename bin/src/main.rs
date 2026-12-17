@@ -17,13 +17,15 @@ rustranslator — markdown translation: the local translator writes, the cloud r
 
 USAGE:
     rustranslator config show [--config <path>]
-    rustranslator translate <file.md> [--target ll-XX] [--from N] [--limit N] [--force] [--quiet]
+    rustranslator translate <file.md> [--target ll-XX] [--from N] [--limit N] [--force] [--quiet] [--no-review]
     rustranslator parse <file.md>
     rustranslator mcp [--transport stdio|http] [--address 127.0.0.1:9720]
 
   `translate` walks the document, translates every block, records each verdict, and writes the
   translated document next to the source as `<name>_<locale>.md`. It is resumable: a block already
   in the registry is skipped, so stopping and starting again costs nothing.
+  The reviewer is optional: leave `reviewer` out of the configuration, or pass `--no-review`,
+  and the translator's text is final — nothing is checked and no block is flagged for review.
   `parse` prints the document's blocks as JSON lines — one per block, with the line it came
   from. It is how the parser is inspected, and how the port is compared against the golden
   corpus: no model is called, so the comparison costs nothing and proves exactly one thing.
@@ -90,7 +92,12 @@ fn show_config(explicit: Option<&std::path::Path>) -> ExitCode {
     println!("target    {}", cfg.target);
     println!("output    {}", config::expand_tilde(&cfg.output, &env).display());
     println!();
-    for (label, role) in [("translator", &cfg.translator), ("reviewer", &cfg.reviewer)] {
+    for (label, role) in [("translator", Some(&cfg.translator)), ("reviewer", cfg.reviewer.as_ref())] {
+        let Some(role) = role else {
+            println!("[{label}]");
+            println!("  (not configured — translations are accepted without review)");
+            continue;
+        };
         println!("[{label}]");
         println!("  base_url  {}", role.base_url);
         println!("  model     {}", role.model);
@@ -168,7 +175,7 @@ fn translate_file(path: &str, args: &[String], explicit: Option<&std::path::Path
     use std::sync::atomic::AtomicBool;
 
     let env = config::Environment::real();
-    let (config_path, cfg) = match config::resolve(explicit, &env) {
+    let (config_path, mut cfg) = match config::resolve(explicit, &env) {
         Ok(resolved) => resolved,
         Err(e) => {
             eprintln!("{e}");
@@ -178,6 +185,11 @@ fn translate_file(path: &str, args: &[String], explicit: Option<&std::path::Path
 
     if let Some(warning) = config::permission_warning(&config_path, &cfg) {
         eprintln!("{warning}");
+    }
+
+    // `--no-review` wins over the configuration, for this run only.
+    if args.iter().any(|a| a == "--no-review") {
+        cfg.reviewer = None;
     }
 
     let number = |flag: &str| -> usize {
@@ -229,6 +241,9 @@ fn translate_file(path: &str, args: &[String], explicit: Option<&std::path::Path
         "verdicts   {} approved, {} corrected, {} undecided, {} refused",
         summary.approved, summary.corrected, summary.undecided, summary.lost
     );
+    if summary.unreviewed > 0 {
+        println!("unreviewed {} translated with no reviewer", summary.unreviewed);
+    }
     if summary.cancelled {
         println!("cancelled  yes — the registry holds what was finished");
     }

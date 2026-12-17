@@ -65,6 +65,8 @@ pub struct Progress {
     pub approved: usize,
     pub corrected: usize,
     pub undecided: usize,
+    /// Translated with no reviewer configured: no verdict, and none was expected.
+    pub unreviewed: usize,
     /// Registry lines that could not be read. If > 0, the snapshot is incomplete — better to
     /// say so than to round down in silence.
     pub unreadable: usize,
@@ -115,6 +117,7 @@ impl Progress {
             approved: 0,
             corrected: 0,
             undecided: 0,
+            unreviewed: 0,
             unreadable: 0,
             remaining: None,
             percent: None,
@@ -160,7 +163,15 @@ impl Progress {
         match v.get("ok").and_then(|o| o.as_bool()) {
             Some(true) => self.approved += 1,
             Some(false) => self.corrected += 1,
-            None => self.undecided += 1,
+            None => {
+                let has_text = v.get("translation").or_else(|| v.get("traducao")).is_some_and(|t| !t.is_null());
+                let has_error = v.get("error").or_else(|| v.get("erro")).is_some_and(|t| !t.is_null());
+                if has_text && !has_error {
+                    self.unreviewed += 1;
+                } else {
+                    self.undecided += 1;
+                }
+            }
         }
         // This walks the raw JSON, so the `alias` on `registry::Record` never reaches here — the
         // old spelling has to be accepted at this level too. One format, two readers: the test that
@@ -187,6 +198,9 @@ impl Progress {
         ));
         if self.undecided > 0 {
             s.push_str(&format!(" · {} undecided", self.undecided));
+        }
+        if self.unreviewed > 0 {
+            s.push_str(&format!(" · {} unreviewed", self.unreviewed));
         }
         if let Some(t) = self.correction_rate {
             s.push_str(&format!(" ({t:.0}%)"));

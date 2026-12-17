@@ -91,7 +91,10 @@ pub struct Config {
     #[serde(default = "default_target")]
     pub target: String,
     pub translator: Role,
-    pub reviewer: Role,
+    /// Optional. Absent (or `null`) means no review: the translator's text is final and nothing
+    /// is checked. The report then only lists blocks whose translation was refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewer: Option<Role>,
     #[serde(default = "default_output")]
     pub output: String,
     /// Where the translated document lands: `next_to_original` (the default) or a path.
@@ -264,7 +267,8 @@ pub fn resolve(
 
 /// A warning (not an error) when the file holding a token is readable by others.
 pub fn permission_warning(path: &Path, cfg: &Config) -> Option<String> {
-    let has_secret = !cfg.translator.api_key.is_empty() || !cfg.reviewer.api_key.is_empty();
+    let has_secret = !cfg.translator.api_key.is_empty()
+        || cfg.reviewer.as_ref().is_some_and(|r| !r.api_key.is_empty());
     if !has_secret {
         return None;
     }
@@ -340,6 +344,26 @@ mod tests {
   "translator": { "base_url": "http://127.0.0.1:11434/v1", "model": "hy-mt2-7b", "top_k": 20 },
   "reviewer": { "base_url": "http://127.0.0.1:11434/v1", "model": "deepseek-v4.1-flash:cloud" }
 }"#;
+
+    #[test]
+    fn the_reviewer_is_optional() {
+        let without = test_file(
+            "no-reviewer",
+            r#"{ "translator": { "base_url": "http://127.0.0.1:11434/v1", "model": "m" } }"#,
+        );
+        let (_, cfg) = resolve(Some(&without), &fake_env()).unwrap();
+        assert!(cfg.reviewer.is_none());
+
+        let null = test_file(
+            "null-reviewer",
+            r#"{ "translator": { "base_url": "x", "model": "m" }, "reviewer": null }"#,
+        );
+        let (_, cfg) = resolve(Some(&null), &fake_env()).unwrap();
+        assert!(cfg.reviewer.is_none());
+
+        let (_, cfg) = resolve(Some(&test_file("with-reviewer", OK)), &fake_env()).unwrap();
+        assert!(cfg.reviewer.is_some());
+    }
 
     #[test]
     fn normalizes_the_posix_form() {
