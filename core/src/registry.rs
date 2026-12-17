@@ -54,6 +54,14 @@ pub struct Record {
     pub error: Option<String>,
 }
 
+impl Record {
+    /// Translated, but no reviewer was configured: there is no verdict and no reason for its
+    /// absence either. Distinct from "could not answer", which always carries an `error`.
+    pub fn is_unreviewed(&self) -> bool {
+        self.translation.is_some() && self.ok.is_none() && self.error.is_none()
+    }
+}
+
 /// The id of a block: its line, and a hash of its text that does not move.
 pub fn stable_id(line: usize, text: &str) -> String {
     const OFFSET: u64 = 0xcbf2_9ce4_8422_2325;

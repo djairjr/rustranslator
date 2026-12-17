@@ -186,7 +186,11 @@ fn settings() -> Result<(config::Config, config::Environment), String> {
 fn role(which: &str) -> Result<(String, config::Role), String> {
     let (cfg, _) = settings()?;
     let role = match which {
-        "reviewer" => cfg.reviewer.clone(),
+        "reviewer" => cfg.reviewer.clone().ok_or_else(|| {
+            "no reviewer is configured: add a \"reviewer\" block to the configuration to use \
+             this tool"
+                .to_string()
+        })?,
         _ => cfg.translator.clone(),
     };
     Ok((cfg.target.clone(), role))
@@ -293,7 +297,7 @@ impl Server {
     /// The reviewer must be a stronger model than the translator; here it is the `reviewer` role
     /// from the configuration, which may point at another provider.
     #[tool(
-        description = "Checks a translation against the original text and returns JSON: {\"ok\": true} if it says the same, {\"ok\": false, \"correction\": \"...\"} if not, or {\"ok\": null, \"error\": \"...\"} if the reviewer could not answer."
+        description = "Checks a translation against the original text and returns JSON: {\"ok\": true} if it says the same, {\"ok\": false, \"correction\": \"...\"} if not, or {\"ok\": null, \"error\": \"...\"} if the reviewer could not answer. Errors out when no reviewer is configured."
     )]
     async fn review(
         &self,
@@ -394,11 +398,12 @@ impl Server {
             match engine::run(&path, &cfg, &options, &flag).await {
                 Ok(summary) => eprintln!(
                     "rustranslator: {job_key} finished — {} translated, {} already done, \
-                     {} corrected, {} undecided, {} refused",
+                     {} corrected, {} undecided, {} unreviewed, {} refused",
                     summary.translated,
                     summary.skipped,
                     summary.corrected,
                     summary.undecided,
+                    summary.unreviewed,
                     summary.lost
                 ),
                 Err(e) => eprintln!("rustranslator: {job_key} failed: {e}"),
@@ -467,7 +472,7 @@ impl Server {
 
         let mut flagged: Vec<&registry::Record> = records
             .values()
-            .filter(|r| r.ok != Some(true))
+            .filter(|r| r.ok != Some(true) && !r.is_unreviewed())
             .collect();
         // Document order, so the list can be read against the file.
         flagged.sort_by_key(|r| r.line);

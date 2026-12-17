@@ -32,7 +32,7 @@ depends on the two being different:
 | **translator** | **Tencent Hunyuan-MT** (`hy-mt2-7b`, Q4_K_M) — a model trained specifically for translation | locally, on your own machine |
 | **reviewer** | a general-purpose cloud model, **stronger than the translator** (in the measured setup, `deepseek-v4.1-flash:cloud`) | any OpenAI-compatible endpoint |
 
-Both are set in the configuration, one per role. The *server* in front of them is interchangeable:
+Both are set in the configuration, one per role — and the reviewer is **optional** (see [Running without a reviewer](#running-without-a-reviewer)). The *server* in front of them is interchangeable:
 the code speaks the OpenAI dialect at `/v1/chat/completions` and does not care whether that is
 Ollama, vLLM, LM Studio, OpenRouter or Groq.
 
@@ -40,6 +40,16 @@ Ollama, vLLM, LM Studio, OpenRouter or Groq.
 (measured: 13% over a 420-block document). The reviewer does not replace it — it **measures the
 residue**, and only that residue reaches a human. The reviewer must be stronger than the translator:
 a local judge from another family was tried and **approved bad translations**.
+
+### Running without a reviewer
+
+The reviewer is not required. If the configuration has no `reviewer` block (or `"reviewer": null`),
+or you pass `rustranslator translate <file> --no-review`, each block is translated and accepted as
+it is. Be clear about what that gives up: nothing vouches for the translation any more, so the
+report no longer measures a residue — it lists only blocks whose translation was refused, and says
+how many blocks were never checked. The `status` counts show them as `unreviewed` (not as
+`undecided`), and the `review` MCP tool answers that no reviewer is configured. Use it when you
+will read the whole output yourself, or when quality is not worth a second model.
 
 ---
 
@@ -56,6 +66,7 @@ B. TRANSLATE   the local model translates the unit, with links, URLs, inline cod
                         |
 C. REVIEW      the cloud model reads (source, translation) and answers
                {"ok": true} or {"ok": false, "correction": "..."}.
+               (Optional: skipped when no reviewer is configured.)
                         |
 D. READ        only the flagged units need to be read by a person. That is the residue.
 ```
@@ -88,7 +99,7 @@ leaving it in English.
 ### Debian package
 
 ```bash
-sudo dpkg -i rustranslator_0.1.3_amd64.deb
+sudo dpkg -i rustranslator_0.1.4_amd64.deb
 ```
 
 The package installs the binary at `/usr/bin/rustranslator`, the service at
@@ -253,6 +264,7 @@ One JSON file, with a block per role:
 | `model` | the model's name **as the server knows it** — the Ollama tag `hy-mt2-7b` is Tencent's Hunyuan-MT |
 | `top_k`, `repeat_penalty` | knobs **only Ollama's API** accepts, which is why they live in the translator block |
 | `response_format` | `json_object`, so the reviewer answers with structured JSON |
+| `reviewer` | **optional.** Omit the block (or set it to `null`) to translate with no review: the translator's text is final, nothing is checked, and the report flags only refused blocks. `translate --no-review` does the same for one run, without touching the file. The `review` MCP tool then answers that no reviewer is configured |
 | `doc_destination` | `next_to_original` or a path; a call may override it |
 
 An empty `api_key` means *"do not send the Authorization header"* — the right thing for a local
@@ -301,7 +313,8 @@ holds its work and its evidence in the same place:
 ```
 
 `ok` is the reviewer's verdict: `true` approved, `false` corrected (the `correction` carries the
-replacement), `null` could not answer. **The keys are English, and they are a format, not a
+replacement), `null` could not answer (the row then carries an `error`). A row with `ok: null` and
+**no** `error` was translated with no reviewer: it was never checked. **The keys are English, and they are a format, not a
 message** — they never follow the locale, because a localized key would mean one registry per
 locale and every row already written would stop being readable. Rows recorded before that rule was
 settled carry the Portuguese keys (`linha`, `fonte`, `traducao`, `erro`); they are read through

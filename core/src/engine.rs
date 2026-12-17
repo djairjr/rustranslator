@@ -70,6 +70,8 @@ pub struct Summary {
     pub approved: usize,
     pub corrected: usize,
     pub undecided: usize,
+    /// Translated with no reviewer configured: accepted as they are, never checked.
+    pub unreviewed: usize,
     /// How many blocks the reviewer never saw, because a protected slot was lost.
     pub lost: usize,
     /// True when the run stopped early because the caller cancelled it.
@@ -216,6 +218,7 @@ pub async fn run(
         approved: 0,
         corrected: 0,
         undecided: 0,
+        unreviewed: 0,
         lost: 0,
         cancelled: false,
         output: output_path.clone(),
@@ -248,7 +251,29 @@ pub async fn run(
             // Anything else is the endpoint failing, and it will fail for every remaining block
             // too. Say so now instead of grinding through the rest of the document.
             Err(e) => return Err(EngineError::Llm(e)),
-            Ok(machine) => match llm::review(&cfg.reviewer, &target, &unit.text, &machine).await? {
+            // No reviewer configured: the translator's text is final, and the block carries no
+            // verdict at all (not even an "undecided" one, which would flag it for a person).
+            Ok(machine) if cfg.reviewer.is_none() => {
+                summary.unreviewed += 1;
+                Record {
+                    id: id.clone(),
+                    line: unit.line,
+                    source: unit.text.clone(),
+                    translation: Some(machine.clone()),
+                    ok: None,
+                    correction: None,
+                    final_text: Some(machine),
+                    error: None,
+                }
+            }
+            Ok(machine) => match llm::review(
+                cfg.reviewer.as_ref().expect("checked by the arm above"),
+                &target,
+                &unit.text,
+                &machine,
+            )
+            .await?
+            {
                 Verdict::Approved => {
                     summary.approved += 1;
                     Record {
@@ -300,6 +325,7 @@ pub async fn run(
             let mark = match record.ok {
                 Some(true) => '.',
                 Some(false) => 'C',
+                None if record.is_unreviewed() => '-',
                 None => '?',
             };
             let text: String = unit.text.chars().take(56).collect();
@@ -358,6 +384,7 @@ pub fn write_report(
         let record = recorded.get(&registry::stable_id(unit.line, &unit.text));
         match record {
             Some(r) if r.ok == Some(true) => {} // approved: not residue
+            Some(r) if r.is_unreviewed() => {} // no reviewer ran: nothing to flag
             _ => flagged.push((unit, record)),
         }
     }
@@ -369,6 +396,13 @@ pub fn write_report(
         units.len(),
         flagged.len()
     ));
+    let unreviewed = recorded.values().filter(|r| r.is_unreviewed()).count();
+    if unreviewed > 0 {
+        out.push_str(&format!(
+            "{unreviewed} blocks were translated with no reviewer and have not been checked by \
+             anything.\n\n"
+        ));
+    }
     out.push_str(
         "The registry holds one JSON line per block, with every verdict. This file holds only the \
          blocks a person still has to look at.\n\n",
@@ -475,6 +509,24 @@ mod tests {
         assert!(text.contains("the right version"), "{text}");
         assert!(text.contains("never done"), "{text}");
         assert!(!text.contains("approved source"), "an approved block was listed: {text}");
+    }
+
+    #[test]
+    fn an_unreviewed_block_is_not_flagged_but_is_counted() {
+        let dir = std::env::temp_dir().join("rustranslator-report-unreviewed");
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("r.md");
+        let units = vec![block(1, "unchecked source")];
+        let mut record = approved(1, "unchecked source");
+        record.ok = None;
+        assert!(record.is_unreviewed());
+        let mut recorded = HashMap::new();
+        recorded.insert(registry::stable_id(1, "unchecked source"), record);
+        write_report(&path, "doc", &units, &recorded).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("1 blocks, 0 flagged"), "{text}");
+        assert!(text.contains("no reviewer"), "{text}");
+        assert!(!text.contains("unchecked source"), "{text}");
     }
 
     #[test]
