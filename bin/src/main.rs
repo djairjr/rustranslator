@@ -17,13 +17,20 @@ rustranslator — markdown translation: the local translator writes, the cloud r
 
 USAGE:
     rustranslator config show [--config <path>]
-    rustranslator translate <file.md> [--target ll-XX] [--from N] [--limit N] [--force] [--quiet] [--no-review]
+    rustranslator translate <file.md|-> [--name <stem>] [--target ll-XX] [--from N] [--limit N]
+                            [--force] [--quiet] [--no-review] [-o - | --stdout]
     rustranslator parse <file.md>
     rustranslator mcp [--transport stdio|http] [--address 127.0.0.1:9720]
 
   `translate` walks the document, translates every block, records each verdict, and writes the
   translated document next to the source as `<name>_<locale>.md`. It is resumable: a block already
   in the registry is skipped, so stopping and starting again costs nothing.
+  `translate -` reads the document from standard input (until EOF); `--name <stem>` is then
+  required, and stands where the file stem stands: the registry (`<stem>.pipeline.jsonl`), the
+  task file, the report and the output `<stem>_<locale>.md`, all in the output directory. With a
+  file, `--name` is an error. Standard output carries only the path of the translated document —
+  or the document itself with `-o -` (`--stdout`); progress and the report go to standard error.
+    ocr-rust book.pdf -f md -o - | rustranslator translate - --name book --target pt-BR
   The reviewer is optional: leave `reviewer` out of the configuration, or pass `--no-review`,
   and the translator's text is final — nothing is checked and no block is flagged for review.
   `parse` prints the document's blocks as JSON lines — one per block, with the line it came
@@ -165,14 +172,67 @@ fn parse_file(path: &str) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// Reads the whole document from standard input, until EOF.
+fn read_stdin_document() -> Result<String, String> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    std::io::stdin()
+        .lock()
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("could not read standard input: {e}"))?;
+    let text = String::from_utf8(bytes)
+        .map_err(|_| "standard input is not valid UTF-8".to_string())?;
+    if text.trim().is_empty() {
+        return Err("standard input is empty".to_string());
+    }
+    Ok(text)
+}
+
 /// Translates a document, end to end.
+///
+/// The input is a path, or `-` for standard input (then `--name` stands where the file stem
+/// stands). Standard output carries one thing only: the path of the translated document, or the
+/// document itself with `-o -` / `--stdout`. Everything else — progress, the report — goes to
+/// standard error, so the command can sit in a pipeline.
 ///
 /// The exit code says what happened without anyone having to read the output: 0 everything was
 /// approved, 1 something needs a person, 2 the run could not even start. A caller that pipes this
 /// into a script can branch on it.
 fn translate_file(path: &str, args: &[String], explicit: Option<&std::path::Path>) -> ExitCode {
     use rustranslator_core::{config, engine};
+    use std::io::Write;
     use std::sync::atomic::AtomicBool;
+
+    let from_stdin = path == "-";
+    let name = flag_value(args, "--name");
+
+    // Cheapest checks first, and before anything is read or written.
+    match (&name, from_stdin) {
+        (None, true) => {
+            eprintln!("error: reading from standard input needs --name <stem>");
+            return ExitCode::from(2);
+        }
+        (Some(_), false) => {
+            eprintln!("error: --name only applies when the input is `-` (standard input)");
+            return ExitCode::from(2);
+        }
+        (Some(n), true) => {
+            if let Err(e) = engine::validate_name(n) {
+                eprintln!("error: {e}");
+                return ExitCode::from(2);
+            }
+        }
+        (None, false) => {}
+    }
+    let to_stdout = args.iter().any(|a| a == "--stdout")
+        || match args.iter().position(|a| a == "-o") {
+            Some(i) if args.get(i + 1).map(String::as_str) == Some("-") => true,
+            Some(_) => {
+                eprintln!("error: -o only accepts `-` (the document on standard output)");
+                return ExitCode::from(2);
+            }
+            None => false,
+        };
 
     let env = config::Environment::real();
     let (config_path, mut cfg) = match config::resolve(explicit, &env) {
@@ -203,13 +263,25 @@ fn translate_file(path: &str, args: &[String], explicit: Option<&std::path::Path
         out_dir: config::expand_tilde(&cfg.output, &env),
         doc_destination: None,
         verbose: !args.iter().any(|a| a == "--quiet"),
+        write_document: !to_stdout,
     };
 
-    let document = std::path::Path::new(path);
-    if !document.is_file() {
-        eprintln!("error: {path} is not a file");
-        return ExitCode::from(2);
-    }
+    let stdin_text = if from_stdin {
+        match read_stdin_document() {
+            Ok(t) => Some(t),
+            Err(e) => {
+                eprintln!("error: {e}");
+                return ExitCode::from(2);
+            }
+        }
+    } else {
+        let document = std::path::Path::new(path);
+        if !document.is_file() {
+            eprintln!("error: {path} is not a file");
+            return ExitCode::from(2);
+        }
+        None
+    };
 
     let runtime = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
         Ok(rt) => rt,
@@ -222,7 +294,16 @@ fn translate_file(path: &str, args: &[String], explicit: Option<&std::path::Path
     // Nothing installs a signal handler here on purpose: Ctrl-C kills the process, the registry
     // already holds every finished block, and the next run picks up from there.
     let cancel = AtomicBool::new(false);
-    let summary = match runtime.block_on(engine::run(document, &cfg, &options, &cancel)) {
+    let result = match (&stdin_text, &name) {
+        (Some(text), Some(name)) => {
+            // The output name is derived from a path that need not exist: `<out_dir>/<name>.md`
+            // gives `<out_dir>/<name>_<locale>.md`, next to the registry.
+            let source = options.out_dir.join(format!("{name}.md"));
+            runtime.block_on(engine::run_text(name, &source, text, &cfg, &options, &cancel))
+        }
+        _ => runtime.block_on(engine::run(std::path::Path::new(path), &cfg, &options, &cancel)),
+    };
+    let summary = match result {
         Ok(summary) => summary,
         Err(e) => {
             eprintln!("error: {e}");
@@ -230,22 +311,33 @@ fn translate_file(path: &str, args: &[String], explicit: Option<&std::path::Path
         }
     };
 
-    println!("document   {}", summary.output.display());
-    println!("report     {}", summary.report.display());
-    println!("registry   {}", summary.registry.display());
-    println!(
+    // The report goes to standard error: standard output belongs to the result.
+    eprintln!("document   {}", summary.output.display());
+    eprintln!("report     {}", summary.report.display());
+    eprintln!("registry   {}", summary.registry.display());
+    eprintln!(
         "blocks     {} in the document, {} translated now, {} already done",
         summary.units, summary.translated, summary.skipped
     );
-    println!(
+    eprintln!(
         "verdicts   {} approved, {} corrected, {} undecided, {} refused",
         summary.approved, summary.corrected, summary.undecided, summary.lost
     );
     if summary.unreviewed > 0 {
-        println!("unreviewed {} translated with no reviewer", summary.unreviewed);
+        eprintln!("unreviewed {} translated with no reviewer", summary.unreviewed);
     }
     if summary.cancelled {
-        println!("cancelled  yes — the registry holds what was finished");
+        eprintln!("cancelled  yes — the registry holds what was finished");
+    }
+
+    let mut stdout = std::io::stdout().lock();
+    let written = match &summary.rendered {
+        Some(document) => stdout.write_all(document.as_bytes()),
+        None => writeln!(stdout, "{}", summary.output.display()),
+    };
+    if let Err(e) = written.and_then(|_| stdout.flush()) {
+        eprintln!("error: could not write to standard output: {e}");
+        return ExitCode::from(2);
     }
 
     // Something to read means something to answer for.
