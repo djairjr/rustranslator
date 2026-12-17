@@ -1,7 +1,8 @@
 # rustranslator
 
-Markdown translation where **the local model writes and the cloud model reviews** — so that only the
-flagged residue ever needs to be read by a person.
+Markdown translation where **the local model writes and, optionally, a cloud model reviews** — so
+that only the flagged residue ever needs to be read by a person. The reviewer is optional: without
+one, the local model's translation is final.
 
 One executable: it translates a document, it serves as an MCP server, and it needs no runtime beyond
 itself.
@@ -13,9 +14,9 @@ is a single program that puts a model on one repetitive, long-running job and gi
 narrow, task-shaped way to ask for the result — `submit` → `status` → `result`, with the state on
 disk. The reason for that shape is to take load off cloud models: whatever can be done on this
 machine, by a **smaller model specialised for that one job**, is done here, and the cloud keeps only
-what genuinely needs it. Here the translator is a local model, free, and the cloud reviewer is called
-on the residue rather than on the document — the local model does the volume, and the stronger model
-is spent where a person would otherwise have to read.
+what genuinely needs it. Here the translator is a local model, free, and the cloud reviewer (when you
+configure one) is called on the residue rather than on the document — the local model does the
+volume, and the stronger model is spent where a person would otherwise have to read.
 
 Sibling project: [**yt-transcribe**](https://github.com/djairjr/yt-transcribe) — the same shape for
 speech, where the model runs in-process and there is no cloud call at all.
@@ -24,19 +25,20 @@ speech, where the model runs in-process and there is no cloud call at all.
 
 ## The models
 
-This is the pair it was built and measured with, and naming them matters — the whole arrangement
-depends on the two being different:
+This is the pair it was built and measured with, and naming them matters — when a reviewer is used,
+the whole arrangement depends on the two being different. The translator is required; the reviewer
+is **optional**:
 
 | role | model | where it runs |
 |---|---|---|
 | **translator** | **Tencent Hunyuan-MT** (`hy-mt2-7b`, Q4_K_M) — a model trained specifically for translation | locally, on your own machine |
-| **reviewer** | a general-purpose cloud model, **stronger than the translator** (in the measured setup, `deepseek-v4.1-flash:cloud`) | any OpenAI-compatible endpoint |
+| **reviewer** *(optional)* | a general-purpose cloud model, **stronger than the translator** (in the measured setup, `deepseek-v4.1-flash:cloud`) | any OpenAI-compatible endpoint |
 
 Both are set in the configuration, one per role — and the reviewer is **optional** (see [Running without a reviewer](#running-without-a-reviewer)). The *server* in front of them is interchangeable:
 the code speaks the OpenAI dialect at `/v1/chat/completions` and does not care whether that is
 Ollama, vLLM, LM Studio, OpenRouter or Groq.
 
-**Why two models.** A small, local, free translator gets roughly one block in seven wrong on its own
+**Why two models (when you want a reviewer).** A small, local, free translator gets roughly one block in seven wrong on its own
 (measured: 13% over a 420-block document). The reviewer does not replace it — it **measures the
 residue**, and only that residue reaches a human. The reviewer must be stronger than the translator:
 a local judge from another family was tried and **approved bad translations**.
@@ -137,6 +139,7 @@ rustranslator translate README.md                  # the whole document
 rustranslator translate README.md --limit 10       # ten blocks, to try it out
 rustranslator translate README.md --from 40        # pick up where you stopped
 rustranslator translate README.md --force          # redo everything, ignoring the registry
+rustranslator translate README.md --no-review      # skip the reviewer for this run
 rustranslator parse README.md                      # what the parser sees, as JSON lines
 rustranslator config show                          # what the program REALLY read, token masked
 rustranslator mcp                                  # MCP server over stdio (the client spawns it)
@@ -236,7 +239,8 @@ code.
 
 ## Configuration
 
-One JSON file, with a block per role:
+One JSON file, with a block per role. `translator` is required; `reviewer` is optional (a version
+without it follows below):
 
 ```json
 {
@@ -258,13 +262,27 @@ One JSON file, with a block per role:
 }
 ```
 
+To translate with no reviewer, simply leave the block out (`"reviewer": null` means the same):
+
+```json
+{
+  "target": "pt-BR",
+  "translator": {
+    "base_url": "http://127.0.0.1:11434/v1",
+    "model": "hy-mt2-7b",
+    "temperature": 0.0, "top_p": 0.8, "top_k": 20, "repeat_penalty": 1.05
+  },
+  "output": "~/.local/share/rustranslator"
+}
+```
+
 | field | what it is |
 |---|---|
 | `target` | locale code: `pt-BR`, `en`, `es-419`. It goes straight into the prompt |
 | `model` | the model's name **as the server knows it** — the Ollama tag `hy-mt2-7b` is Tencent's Hunyuan-MT |
 | `top_k`, `repeat_penalty` | knobs **only Ollama's API** accepts, which is why they live in the translator block |
 | `response_format` | `json_object`, so the reviewer answers with structured JSON |
-| `reviewer` | **optional.** Omit the block (or set it to `null`) to translate with no review: the translator's text is final, nothing is checked, and the report flags only refused blocks. `translate --no-review` does the same for one run, without touching the file. The `review` MCP tool then answers that no reviewer is configured |
+| `reviewer` | **optional** (`translator` is the only required block). Omit the block (or set it to `null`) to translate with no review: the translator's text is final, nothing is checked, and the report flags only refused blocks. `translate --no-review` does the same for one run, without touching the file. The `review` MCP tool then answers that no reviewer is configured |
 | `doc_destination` | `next_to_original` or a path; a call may override it |
 
 An empty `api_key` means *"do not send the Authorization header"* — the right thing for a local
