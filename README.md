@@ -18,8 +18,27 @@ what genuinely needs it. Here the translator is a local model, free, and the clo
 configure one) is called on the residue rather than on the document — the local model does the
 volume, and the stronger model is spent where a person would otherwise have to read.
 
-Sibling project: [**yt-transcribe**](https://github.com/djairjr/yt-transcribe) — the same shape for
-speech, where the model runs in-process and there is no cloud call at all.
+The three are sibling applications built on the same pattern — one binary, the same MCP tools, state
+on disk, a resumable record, a `.deb`, and the same exit codes (`0` done, `1` a person is needed,
+`2` could not be done):
+
+| Program | Job | The local model |
+|---|---|---|
+| [yt-transcribe](https://github.com/djairjr/yt-transcribe) | what a video says → timed transcript | Parakeet TDT on ONNX Runtime |
+| **rustranslator** (this one) | markdown translation, optionally with a cloud model reviewing only the residue | a local translation model |
+| [ocr-rust](https://github.com/djairjr/ocr-rust) | what a PDF says → text with page numbers | Tesseract |
+
+`ocr-rust` is the natural producer for this program: it turns a PDF into markdown anchored to pages
+(`<!-- page 12 -->`), and `rustranslator` translates that markdown without touching the anchors, so
+a scanned book goes from PDF to a translated document in one pipe (see
+[Standard input](#standard-input)):
+
+```bash
+ocr-rust book.pdf -f md -o - | rustranslator translate - --name book --target pt-BR
+```
+
+yt-transcribe has the same shape for speech, where the model runs in-process and there is no cloud
+call at all.
 
 ---
 
