@@ -1,4 +1,4 @@
-.TH RUSTRANSLATOR 1 "2026-12-17" "rustranslator 0.1.4" "User Commands"
+.TH RUSTRANSLATOR 1 "2026-12-17" "rustranslator 0.1.5" "User Commands"
 .SH NAME
 rustranslator \- markdown translation with a local translator and a cloud reviewer
 .SH SYNOPSIS
@@ -6,6 +6,17 @@ rustranslator \- markdown translation with a local translator and a cloud review
 .I config show
 .RB [ \-\-config
 .IR path ]
+.br
+.B rustranslator
+.B translate
+.IR file.md | \- 
+.RB [ \-\-name
+.IR stem ]
+.RB [ \-\-target
+.IR ll\-XX ]
+.RB [ \-\-no\-review ]
+.RB [ \-o
+.IR \- ]
 .br
 .B rustranslator
 .B mcp
@@ -33,6 +44,19 @@ block already done stays in the registry.
 .B config show
 Prints the configuration in force, the path of the file it came from, and the masked API key.
 It exists so you can check what the program actually read, instead of assuming.
+.TP
+.B translate
+Translates a markdown document and records every block in a resumable registry. With
+.B \-
+as the input, the document is read from standard input until EOF and
+.B \-\-name
+is required: it stands where the file stem stands (registry, task file, report and output name).
+Standard output carries only the path of the translated document, or the document itself with
+.B \-o \-
+(also
+.BR \-\-stdout ).
+Progress and the report go to standard error. Exit status: 0 done, 1 a person is needed, 2 it
+could not be done.
 .TP
 .B mcp
 Starts the MCP server. With

@@ -101,7 +101,7 @@ leaving it in English.
 ### Debian package
 
 ```bash
-sudo dpkg -i rustranslator_0.1.4_amd64.deb
+sudo dpkg -i rustranslator_0.1.5_amd64.deb
 ```
 
 The package installs the binary at `/usr/bin/rustranslator`, the service at
@@ -140,6 +140,7 @@ rustranslator translate README.md --limit 10       # ten blocks, to try it out
 rustranslator translate README.md --from 40        # pick up where you stopped
 rustranslator translate README.md --force          # redo everything, ignoring the registry
 rustranslator translate README.md --no-review      # skip the reviewer for this run
+ocr-rust book.pdf -f md -o - | rustranslator translate - --name book --target pt-BR   # from a pipe
 rustranslator parse README.md                      # what the parser sees, as JSON lines
 rustranslator config show                          # what the program REALLY read, token masked
 rustranslator mcp                                  # MCP server over stdio (the client spawns it)
@@ -154,6 +155,31 @@ nothing. Measured on a five-block document: 15.7 s on the first run, **0.003 s**
 
 The exit code says what happened, so a script can branch on it: `0` everything was approved, `1`
 something needs a person, `2` the run could not start.
+
+### Standard input
+
+`-` as the input reads the whole markdown document from standard input, until EOF, so another
+program's output can be piped in without an intermediate file:
+
+```bash
+ocr-rust book.pdf -f md -o - | rustranslator translate - --name book --target pt-BR
+```
+
+- **`--name <stem>`** is required with `-` (there is no file to take a stem from) and is an error
+  with a file. It stands where the file stem stands: the registry `<name>.pipeline.jsonl`, the task
+  file, the report `<name>.review.md` and the output `<name>_<locale>.md`, all in the output
+  directory. It must be non-empty, with no `/` or `\`, no leading dot and no NUL.
+- **Same behaviour as a file.** Blocks are split and keyed by their line and text, never by a path,
+  so the same text resumes the same way: piping a document a second time skips every block already
+  in the registry and does not call the translator for them. HTML comments such as the
+  `<!-- page 12 -->` anchors from `ocr-rust` pass through untouched and in place.
+- **Standard output carries one thing.** By default, the path of the translated document, and
+  nothing else. With `-o -` (or `--stdout`) the translated document itself goes to standard output
+  instead (it is not written to a file; the registry is still kept), so it can be piped on. Progress
+  and the report (`document`, `registry`, `blocks`, `verdicts`) go to **standard error**, for a
+  file input as well: this changed in 0.1.5, when they used to be on standard output.
+- Empty input, input that is not UTF-8, a missing or invalid `--name`: exit code `2` with one line
+  on standard error, before anything is written.
 
 ---
 

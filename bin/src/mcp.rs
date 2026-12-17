@@ -389,6 +389,7 @@ impl Server {
             doc_destination: None,
             // Nothing reads a library's stdout: over stdio it would corrupt the protocol.
             verbose: false,
+            write_document: true,
         };
 
         let jobs = self.jobs.clone();

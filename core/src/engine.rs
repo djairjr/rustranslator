@@ -57,6 +57,9 @@ pub struct Options {
     pub doc_destination: Option<String>,
     /// Print a line per block as it is done.
     pub verbose: bool,
+    /// Write the translated document to its destination. When `false` it is not written at all:
+    /// the text comes back in `Summary::rendered` (what `translate -o -` prints to stdout).
+    pub write_document: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -81,6 +84,9 @@ pub struct Summary {
     /// The report of flagged blocks.
     pub report: PathBuf,
     pub registry: PathBuf,
+    /// The translated document, only when `Options::write_document` is `false`.
+    #[serde(skip)]
+    pub rendered: Option<String>,
 }
 
 #[derive(Debug)]
@@ -158,9 +164,52 @@ fn lost_record(id: String, unit: &Block, reason: String) -> Record {
     }
 }
 
-/// Runs the whole thing. See the module docs for the shape of a run.
+/// Checks the name that stands in for a file stem when the document comes from standard input.
+///
+/// The name ends up in file names (`<name>.pipeline.jsonl`, `<name>_<locale>.md`), so it must not be
+/// able to leave the output directory or to hide: non-empty, no path separator, no leading dot, no
+/// NUL.
+pub fn validate_name(name: &str) -> Result<(), String> {
+    if name.is_empty() {
+        return Err("--name must not be empty".to_string());
+    }
+    if name.contains('/') || name.contains('\\') {
+        return Err(format!("--name must not contain a path separator: {name:?}"));
+    }
+    if name.starts_with('.') {
+        return Err(format!("--name must not start with a dot: {name:?}"));
+    }
+    if name.contains('\0') {
+        return Err("--name must not contain a NUL character".to_string());
+    }
+    Ok(())
+}
+
+/// Runs the whole thing on a file. See the module docs for the shape of a run.
 pub async fn run(
     document: &Path,
+    cfg: &Config,
+    options: &Options,
+    cancel: &AtomicBool,
+) -> Result<Summary, EngineError> {
+    let text = std::fs::read_to_string(document)?;
+    let stem = document
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .ok_or_else(|| EngineError::MissingStem(document.to_path_buf()))?;
+    run_text(stem, document, &text, cfg, options, cancel).await
+}
+
+/// Runs the whole thing on a document already in memory — standard input, for one.
+///
+/// `stem` stands where the file stem stands: it names the registry, the task file, the report and
+/// the output. `source` is the path the output name is derived from (`<dir>/<name>.md` gives
+/// `<dir>/<name>_<locale>.md`); it need not exist. A block's registry key is its line and its text,
+/// never the path, so the same text resumes the same way from a file or from a pipe.
+pub async fn run_text(
+    stem: &str,
+    document: &Path,
+    text: &str,
     cfg: &Config,
     options: &Options,
     cancel: &AtomicBool,
@@ -170,13 +219,7 @@ pub async fn run(
         None => cfg.target.clone(),
     };
 
-    let text = std::fs::read_to_string(document)?;
-    let units: Vec<Block> = parser::parse(&text).map_err(EngineError::Parse)?;
-
-    let stem = document
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .ok_or_else(|| EngineError::MissingStem(document.to_path_buf()))?;
+    let units: Vec<Block> = parser::parse(text).map_err(EngineError::Parse)?;
 
     let registry_path = registry::registry_path(&options.out_dir, stem);
     let task_path = registry::task_path(&options.out_dir, stem);
@@ -224,6 +267,7 @@ pub async fn run(
         output: output_path.clone(),
         report: report_path.clone(),
         registry: registry_path.clone(),
+        rendered: None,
     };
 
     let mut cancelled = false;
@@ -333,11 +377,15 @@ pub async fn run(
         }
     }
 
-    let rebuilt = parser::render(&text, &units, &translations);
-    if let Some(parent) = output_path.parent() {
-        std::fs::create_dir_all(parent)?;
+    let rebuilt = parser::render(text, &units, &translations);
+    if options.write_document {
+        if let Some(parent) = output_path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(&output_path, rebuilt)?;
+    } else {
+        summary.rendered = Some(rebuilt);
     }
-    std::fs::write(&output_path, rebuilt)?;
 
     // The report is written from the registry, freshly loaded, so it reflects the whole document
     // and not only this run.
@@ -455,6 +503,16 @@ mod tests {
             // these fixtures never reach it.
             start: 0,
             end: 0,
+        }
+    }
+
+    #[test]
+    fn a_name_is_a_stem_and_nothing_else() {
+        for good in ["book", "my-book_2", "livro.v2", "Título", "a b"] {
+            assert!(validate_name(good).is_ok(), "{good:?} was refused");
+        }
+        for bad in ["", "a/b", "../x", "a\\b", ".hidden", ".", "..", "a\0b", "/abs"] {
+            assert!(validate_name(bad).is_err(), "{bad:?} was accepted");
         }
     }
 
