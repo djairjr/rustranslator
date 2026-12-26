@@ -201,6 +201,21 @@ fn input_errors_are_exit_2_with_one_line_on_stderr() {
         assert_eq!(stderr.trim_end().lines().count(), 1, "{args:?}: {stderr}");
         assert!(stderr.contains(needle), "{args:?}: {stderr}");
     }
+    // An option where a value should be is a missing value, and a bad number is not zero.
+    for args in [
+        vec!["-", "--name", "--force"],
+        vec!["-", "--name"],
+        vec!["-", "--name", "book", "--target", "--force"],
+        vec!["-", "--name", "book", "--limit", "1O"],
+        vec!["-", "--name", "book", "--from", "--force"],
+    ] {
+        let run = translate(&config, DOC.as_bytes(), &args);
+        // `translate` appends `--config` and `--quiet`, so a trailing flag is followed by one.
+        assert_eq!(run.status.code(), Some(2), "{args:?}");
+        let stderr = String::from_utf8(run.stderr).unwrap();
+        assert_eq!(stderr.trim_end().lines().count(), 1, "{args:?}: {stderr}");
+        assert!(stderr.contains("needs a"), "{args:?}: {stderr}");
+    }
     // --name with a file is refused too, and nothing was written for any of them.
     let file = out.parent().unwrap().join("x.md");
     std::fs::write(&file, DOC).unwrap();
