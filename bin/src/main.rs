@@ -30,7 +30,8 @@ USAGE:
   task file, the report and the output `<stem>_<locale>.md`, all in the output directory. With a
   file, `--name` is an error. Standard output carries only the path of the translated document —
   or the document itself with `-o -` (`--stdout`); progress and the report go to standard error.
-    ocr-rust book.pdf -f md -o - | rustranslator translate - --name book --target pt-BR
+    ocr-rust book.pdf -l eng -f md -o - | rustranslator translate - --name book --target pt-BR
+  (`-l` is the language of the PDF: `ocr-rust` stops and asks for it when it cannot detect it.)
   The reviewer is optional: leave `reviewer` out of the configuration, or pass `--no-review`,
   and the translator's text is final — nothing is checked and no block is flagged for review.
   `parse` prints the document's blocks as JSON lines — one per block, with the line it came
@@ -204,9 +205,23 @@ fn translate_file(path: &str, args: &[String], explicit: Option<&std::path::Path
     use std::sync::atomic::AtomicBool;
 
     let from_stdin = path == "-";
-    let name = flag_value(args, "--name");
 
     // Cheapest checks first, and before anything is read or written.
+    let values = option_value(args, "--name").and_then(|name| {
+        Ok((
+            name,
+            option_value(args, "--target")?,
+            option_number(args, "--from")?,
+            option_number(args, "--limit")?,
+        ))
+    });
+    let (name, target, from, limit) = match values {
+        Ok(values) => values,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::from(2);
+        }
+    };
     match (&name, from_stdin) {
         (None, true) => {
             eprintln!("error: reading from standard input needs --name <stem>");
@@ -252,13 +267,10 @@ fn translate_file(path: &str, args: &[String], explicit: Option<&std::path::Path
         cfg.reviewer = None;
     }
 
-    let number = |flag: &str| -> usize {
-        flag_value(args, flag).and_then(|v| v.parse().ok()).unwrap_or(0)
-    };
     let options = engine::Options {
-        target: flag_value(args, "--target"),
-        from: number("--from"),
-        limit: number("--limit"),
+        target,
+        from,
+        limit,
         force: args.iter().any(|a| a == "--force"),
         out_dir: config::expand_tilde(&cfg.output, &env),
         doc_destination: None,
@@ -345,6 +357,29 @@ fn translate_file(path: &str, args: &[String], explicit: Option<&std::path::Path
         ExitCode::from(1)
     } else {
         ExitCode::SUCCESS
+    }
+}
+
+/// The value of an option of `translate`. A flag with nothing after it, or followed by another
+/// option, is a missing value: `--name --force` must not create a document called `--force`.
+fn option_value(args: &[String], flag: &str) -> Result<Option<String>, String> {
+    let Some(i) = args.iter().position(|a| a == flag) else {
+        return Ok(None);
+    };
+    match args.get(i + 1) {
+        Some(value) if !value.starts_with('-') => Ok(Some(value.clone())),
+        _ => Err(format!("{flag} needs a value")),
+    }
+}
+
+/// A numeric option; absent means `0`. A value that is not a number is an error, never `0`:
+/// `--limit 1O` would otherwise translate the whole document.
+fn option_number(args: &[String], flag: &str) -> Result<usize, String> {
+    match option_value(args, flag)? {
+        None => Ok(0),
+        Some(v) => v
+            .parse()
+            .map_err(|_| format!("{flag} needs a number, got {v:?}")),
     }
 }
 

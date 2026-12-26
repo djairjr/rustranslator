@@ -34,7 +34,7 @@ a scanned book goes from PDF to a translated document in one pipe (see
 [Standard input](#standard-input)):
 
 ```bash
-ocr-rust book.pdf -f md -o - | rustranslator translate - --name book --target pt-BR
+ocr-rust book.pdf -l eng -f md -o - | rustranslator translate - --name book --target pt-BR
 ```
 
 yt-transcribe has the same shape for speech, where the model runs in-process and there is no cloud
@@ -120,7 +120,7 @@ leaving it in English.
 ### Debian package
 
 ```bash
-sudo dpkg -i rustranslator_0.1.6_amd64.deb
+sudo dpkg -i rustranslator_0.1.7_amd64.deb
 ```
 
 The package installs the binary at `/usr/bin/rustranslator`, the service at
@@ -159,7 +159,7 @@ rustranslator translate README.md --limit 10       # ten blocks, to try it out
 rustranslator translate README.md --from 40        # pick up where you stopped
 rustranslator translate README.md --force          # redo everything, ignoring the registry
 rustranslator translate README.md --no-review      # skip the reviewer for this run
-ocr-rust book.pdf -f md -o - | rustranslator translate - --name book --target pt-BR   # from a pipe
+ocr-rust book.pdf -l eng -f md -o - | rustranslator translate - --name book --target pt-BR   # from a pipe
 rustranslator parse README.md                      # what the parser sees, as JSON lines
 rustranslator config show                          # what the program REALLY read, token masked
 rustranslator mcp                                  # MCP server over stdio (the client spawns it)
@@ -181,9 +181,12 @@ something needs a person, `2` the run could not start.
 program's output can be piped in without an intermediate file:
 
 ```bash
-ocr-rust book.pdf -f md -o - | rustranslator translate - --name book --target pt-BR
+ocr-rust book.pdf -l eng -f md -o - | rustranslator translate - --name book --target pt-BR
 ```
 
+- **`-l eng`** in the example is the language of the *source* PDF, as Tesseract names it (`eng`,
+  `por`, `spa`...). `ocr-rust` has no default language: when it cannot detect one it stops and asks
+  for `--lang`, and nothing reaches the pipe.
 - **`--name <stem>`** is required with `-` (there is no file to take a stem from) and is an error
   with a file. It stands where the file stem stands: the registry `<name>.pipeline.jsonl`, the task
   file, the report `<name>.review.md` and the output `<name>_<locale>.md`, all in the output
